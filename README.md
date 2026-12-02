@@ -45,29 +45,63 @@ Penginderaan Jarak Jauh/
 │       ├── generate_8pages_upn_report.py
 │       └── archive/
 │
-└── UAS/                                                       # Projek UAS: Replikasi & Pengembangan Dynamic World (IKN & PPU)
-    ├── PROPOSAL_PROJEK_PJJ.md                                 # Tahap 1: Proposal singkat (AOI IKN & PPU, 2019–2024)
+└── UAS/                                                       # Projek UAS: Replikasi & Pengembangan Dynamic World (IKN & Sepaku)
+    ├── PROPOSAL_PROJEK_PJJ.md                                 # Tahap 1: Proposal projek (Markdown)
+    ├── Proposal_Projek_PJJ_IKN.pdf                            # Tahap 1: Proposal resmi (PDF 2 Halaman)
+    ├── Proposal_Projek_PJJ_IKN.docx                           # Tahap 1: Proposal resmi (Microsoft Word)
     ├── GEE_LULC_IKN_Script.js                                 # Tahap 2–3: Script GEE (S2 + L8/9 + Dynamic World + RF)
-    └── LAPORAN_AKHIR_PJJ.md                                   # Tahap 4: Laporan akhir projek analisis perubahan LULC
+    ├── PANDUAN_LAYOUT_QGIS.md                                 # Panduan kartografi QGIS Print Layout untuk GeoTIFF GEE
+    ├── LAPORAN_AKHIR_PJJ.md                                   # Tahap 4: Laporan akhir projek (Markdown)
+    ├── Laporan_Akhir_Projek_PJJ_IKN.pdf                       # Tahap 4: Laporan akhir projek (PDF 8 Halaman)
+    ├── Laporan_Akhir_Projek_PJJ_IKN.docx                      # Tahap 4: Laporan akhir projek (Microsoft Word)
+    ├── Presentasi_Projek_UAS_PJJ.pptx                         # Slide presentasi kelompok 6 presenter (12 Slide 16:9)
+    ├── NASKAH_VIDEO_PRESENTASI_UAS_PJJ.md                     # Naskah video presentasi kelompok (Markdown)
+    ├── Naskah_Video_Presentasi_UAS_PJJ.docx                   # Naskah video presentasi kelompok (Word/Teleprompter)
+    ├── Naskah_Video_Presentasi_UAS_PJJ.pdf                    # Naskah video presentasi kelompok (PDF 4 Halaman)
+    ├── assets/                                                # Grafik & diagram kuantitatif (7 figur PNG 300 DPI)
+    │   ├── fig_aoi_diagram.png
+    │   ├── fig_flowchart_uas.png
+    │   ├── fig_indeks_spektral.png
+    │   ├── fig_feature_importance.png
+    │   ├── fig_perbandingan_akurasi.png
+    │   ├── fig_luas_lulc_2019_2024.png
+    │   └── fig_transisi_perubahan.png
+    ├── maps/                                                  # Direktori ekspor peta tematik QGIS Print Layout (300 DPI)
+    └── scripts/                                               # Script Python generator grafik, dokumen & PPTX
+        ├── generate_uas_assets.py
+        ├── generate_proposal_docs.py
+        ├── generate_laporan_docs.py
+        ├── generate_pptx.py
+        └── generate_naskah_video.py
 ```
 
 ---
 
-## 🛰️ Projek UAS — Replikasi & Pengembangan Dynamic World (IKN & PPU, 2019–2024)
+## 🛰️ Projek UAS — Replikasi & Pengembangan Dynamic World (IKN & Sepaku, 2019–2024)
 
+* **Anggota Kelompok (6 Mahasiswa — Informatika B):**
+  1. Rafi Dzaka Pratama Putra / Jaka (`123240104`) — Slide 1–2
+  2. Affan — Slide 3–4
+  3. Atallah — Slide 5–6
+  4. Fiernaz — Slide 7–8
+  5. Hisyam — Slide 9–10
+  6. Nabil — Slide 11–12
 * **Berkas Utama:**
-  * [`UAS/PROPOSAL_PROJEK_PJJ.md`](UAS/PROPOSAL_PROJEK_PJJ.md) — Proposal singkat Tahap 1
+  * [`UAS/Proposal_Projek_PJJ_IKN.pdf`](UAS/Proposal_Projek_PJJ_IKN.pdf) ([`.docx`](UAS/Proposal_Projek_PJJ_IKN.docx) / [`.md`](UAS/PROPOSAL_PROJEK_PJJ.md)) — Proposal projek Tahap 1
   * [`UAS/GEE_LULC_IKN_Script.js`](UAS/GEE_LULC_IKN_Script.js) — Script Google Earth Engine (JavaScript)
-  * [`UAS/LAPORAN_AKHIR_PJJ.md`](UAS/LAPORAN_AKHIR_PJJ.md) — Laporan Akhir Projek
-* **Wilayah Kajian (AOI):** Kawasan Ibu Kota Nusantara (IKN) & Kabupaten Penajam Paser Utara, Kalimantan Timur (`116.35°E–117.10°E`, `0.70°S–1.40°S`)
-* **Rentang Waktu:** 2019, 2021, 2024 (komposit April–Oktober)
-* **Data & Platform:** Sentinel-2 L2A Harmonized, Landsat 8/9 C2 L2, Dynamic World V1 di Google Earth Engine
-* **Metode:** Replikasi `GOOGLE/DYNAMICWORLD/V1` + pengembangan klasifikasi Random Forest lokal (150 trees) dengan indeks spektral (`NDVI`, `NDWI`, `NDBI`, `NBR`, `SAVI`) serta *post-classification change detection*.
+  * [`UAS/PANDUAN_LAYOUT_QGIS.md`](UAS/PANDUAN_LAYOUT_QGIS.md) — Panduan simbologi & layout peta tematik QGIS
+  * [`UAS/Laporan_Akhir_Projek_PJJ_IKN.pdf`](UAS/Laporan_Akhir_Projek_PJJ_IKN.pdf) ([`.docx`](UAS/Laporan_Akhir_Projek_PJJ_IKN.docx) / [`.md`](UAS/LAPORAN_AKHIR_PJJ.md)) — Laporan Akhir Projek
+  * [`UAS/Presentasi_Projek_UAS_PJJ.pptx`](UAS/Presentasi_Projek_UAS_PJJ.pptx) & [`UAS/Naskah_Video_Presentasi_UAS_PJJ.pdf`](UAS/Naskah_Video_Presentasi_UAS_PJJ.pdf) — Slide & naskah video presentasi kelompok
+* **Wilayah Kajian (AOI):** Kawasan Ibu Kota Nusantara (IKN) & Kecamatan Sepaku, Kabupaten Penajam Paser Utara (`116.55°E–116.90°E`, `0.82°S–1.18°S`, luas `1.557,67 km²` / `155.767,18 ha`)
+* **Rentang Waktu:** 2019, 2021, 2024 (komposit musim kemarau April–Oktober)
+* **Data & Platform:** Sentinel-2 L2A Harmonized (*Cloud Score+* + SCL), Landsat 8/9 C2 L2 (`QA_PIXEL`), dan `GOOGLE/DYNAMICWORLD/V1` di Google Earth Engine + layout peta di QGIS
+* **Metode:** Replikasi `GOOGLE/DYNAMICWORLD/V1` (masking label 8) + pengembangan klasifikasi Random Forest lokal (60 trees) dengan 5 indeks spektral (`NDVI`, `NDWI`, `NDBI`, `NBR`, `SAVI`), *stratified split* 70/30 bebas *spatial leakage* (`399` piksel latih / `247` piksel validasi), serta *post-classification change detection*.
 
-### Cara Menjalankan Script GEE (UAS)
+### Cara Menjalankan Script GEE & Reproduksi Dokumen (UAS)
 1. Buka [Google Earth Engine Code Editor](https://code.earthengine.google.com).
-2. Salin isi [`UAS/GEE_LULC_IKN_Script.js`](UAS/GEE_LULC_IKN_Script.js) ke editor baru, lalu klik **Run**.
-3. Sesuaikan titik sampel latih (*training points*) di Bagian 6 sesuai basemap resolusi tinggi bila diperlukan, lalu catat hasil statistik luasan dan akurasi ke [`UAS/LAPORAN_AKHIR_PJJ.md`](UAS/LAPORAN_AKHIR_PJJ.md).
+2. Buat 7 layer titik/poligon *Geometry Imports* (`fc_air`, `fc_hutan`, `fc_semak`, `fc_pertanian`, `fc_terbangun`, `fc_terbuka`, `fc_basah`), salin isi [`UAS/GEE_LULC_IKN_Script.js`](UAS/GEE_LULC_IKN_Script.js), lalu klik **Run**.
+3. Ekspor file GeoTIFF dari tab **Tasks** GEE, tata ulang di QGIS Print Layout sesuai [`UAS/PANDUAN_LAYOUT_QGIS.md`](UAS/PANDUAN_LAYOUT_QGIS.md), lalu simpan PNG peta ke `UAS/maps/`.
+4. Jalankan ulang script di [`UAS/scripts/`](UAS/scripts/) untuk menyisipkan peta QGIS ke laporan `.docx`/`.pdf` dan slide `.pptx`.
 
 ---
 

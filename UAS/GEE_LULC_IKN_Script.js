@@ -1,106 +1,116 @@
-// ============================================================
-// PROJEK PENGINDERAAN JARAK JAUH
-// Analisis Perubahan Tutupan Lahan (LULC) Kawasan IKN & PPU
-// Kabupaten Penajam Paser Utara, Kalimantan Timur
-// Periode: 2019 – 2024
-// Platform: Google Earth Engine (GEE)
-// Referensi: Brown et al. (2022) - Dynamic World
-// DOI: https://doi.org/10.1038/s41597-022-01307-4
-// ============================================================
+// ============================================================================
+// PROJEK UAS PENGINDERAAN JARAK JAUH
+// Tema: Replikasi dan Pengembangan Alur Kerja Analisis Spasial Berbasis Citra Satelit
+// Judul: Analisis Perubahan Tutupan Lahan (LULC) Kawasan IKN & Sepaku (Kab. PPU)
+//        Periode 2019–2024 Menggunakan Dynamic World V1 dan Random Forest
+// Platform: Google Earth Engine (JavaScript Code Editor)
+// Referensi: Brown et al. (2022) - Dynamic World, Nature Scientific Data
+//            DOI: https://doi.org/10.1038/s41597-022-01307-4
+// ============================================================================
 
-// ============================================================
-// BAGIAN 0: KONFIGURASI GLOBAL
-// ============================================================
+// ============================================================================
+// BAGIAN 0: KONFIGURASI GLOBAL & WILAYAH KAJIAN (AOI)
+// ============================================================================
 
-// Definisi AOI (Kawasan IKN & Kabupaten Penajam Paser Utara)
-var AOI = ee.Geometry.Rectangle([116.35, -1.40, 117.10, -0.70]);
+// AOI terfokus pada Kawasan Inti IKN (Kecamatan Sepaku, Kab. Penajam Paser Utara)
+// hingga pesisir utara Teluk Balikpapan & Sungai Mentawir (~39 km x 40 km).
+var AOI = ee.Geometry.Rectangle([116.55, -1.18, 116.90, -0.82]);
 
-// Label kelas LULC (disesuaikan dengan taksonomi Dynamic World)
+// Skala penghitungan statistik luas di Console (20m agar cepat & bebas memory error;
+// ekspor GeoTIFF pada Bagian 9 tetap menggunakan resolusi penuh 10m untuk Sentinel-2).
+var STATS_SCALE = 20;
+
+// Titik referensi geografis penting di dalam AOI
+var TITIK_NOL_IKN = ee.Geometry.Point([116.708833, -0.973028]);
+var BENDUNGAN_SEPAKU_SEMOI = ee.Geometry.Point([116.8402, -0.9093]);
+var MENTAWIR = ee.Geometry.Point([116.770677, -1.021818]);
+
+var ppuBoundary = ee.FeatureCollection('FAO/GAUL_SIMPLIFIED_500m/2015/level2')
+  .filter(ee.Filter.eq('ADM2_NAME', 'Penajam Paser Utara'));
+
+// 7 Kelas LULC lokal (diselaraskan dari 9 kelas Dynamic World)
 var CLASS_LABELS = [
   'Badan Air',       // 0
   'Hutan/Pohon',     // 1
-  'Semak Belukar',   // 2
-  'Vegetasi Basah',  // 3
+  'Semak Belukar',   // 2 (gabungan grass + shrub_and_scrub)
+  'Vegetasi Basah',  // 3 (mangrove / rawa bervegetasi)
   'Lahan Pertanian', // 4
   'Lahan Terbangun', // 5
-  'Tanah Terbuka',   // 6
+  'Tanah Terbuka'    // 6
 ];
 
-// Palet warna untuk visualisasi (urut sesuai CLASS_LABELS)
 var CLASS_PALETTE = [
-  '#419BDF', // Badan Air - biru
-  '#397D49', // Hutan/Pohon - hijau tua
-  '#88B053', // Semak Belukar - hijau muda
-  '#7A87C6', // Vegetasi Basah - ungu
-  '#E49635', // Lahan Pertanian - oranye
-  '#C4281B', // Lahan Terbangun - merah
-  '#A59B8F', // Tanah Terbuka - abu
+  '#419BDF', // 0: Badan Air (biru)
+  '#397D49', // 1: Hutan/Pohon (hijau tua)
+  '#88B053', // 2: Semak Belukar (hijau muda)
+  '#7A87C6', // 3: Vegetasi Basah (ungu kebiruan)
+  '#E49635', // 4: Lahan Pertanian (oranye)
+  '#C4281B', // 5: Lahan Terbangun (merah)
+  '#A59B8F'  // 6: Tanah Terbuka (abu kecokelatan)
 ];
 
-// Tahun analisis (epoch)
-var EPOCHS = [
-  {year: 2019, start: '2019-04-01', end: '2019-10-31', label: 'T1_2019'},
-  {year: 2021, start: '2021-04-01', end: '2021-10-31', label: 'T2_2021'},
-  {year: 2024, start: '2024-04-01', end: '2024-10-31', label: 'T3_2024'},
-];
+// Rentang waktu komposit musim kemarau (April–Oktober) per epoch
+var EPOCH_DATES = {
+  2019: {start: '2019-04-01', end: '2019-10-31'},
+  2021: {start: '2021-04-01', end: '2021-10-31'},
+  2024: {start: '2024-04-01', end: '2024-10-31'}
+};
 
-// ============================================================
-// BAGIAN 1: FUNGSI PRA-PENGOLAHAN CITRA
-// ============================================================
+// ============================================================================
+// BAGIAN 1: PRA-PENGOLAHAN CITRA & EKSTRAKSI INDEKS SPEKTRAL
+// ============================================================================
 
-// --- 1a. Cloud Masking Sentinel-2 (Surface Reflectance L2A) ---
-function maskS2Clouds(image) {
-  var scl = image.select('SCL'); // Scene Classification Layer
-  // Mask: cloud shadow(3), cloud medium(8), cloud high(9), cirrus(10), snow(11)
-  var cloudMask = scl.neq(3).and(scl.neq(8)).and(scl.neq(9))
-                     .and(scl.neq(10)).and(scl.neq(11));
-  // Mask tambahan menggunakan s2cloudless probability
-  var qa = image.select('QA60');
-  var cloudBitMask = 1 << 10;
-  var cirrusBitMask = 1 << 11;
-  var qaMask = qa.bitwiseAnd(cloudBitMask).eq(0)
-                 .and(qa.bitwiseAnd(cirrusBitMask).eq(0));
-  return image.updateMask(cloudMask.and(qaMask))
-              .divide(10000)             // scale factor S2
-              .copyProperties(image, ['system:time_start']);
+var csPlus = ee.ImageCollection('GOOGLE/CLOUD_SCORE_PLUS/V1/S2_HARMONIZED');
+var S2_OPTICAL = ['B2', 'B3', 'B4', 'B5', 'B6', 'B7', 'B8', 'B8A', 'B11', 'B12'];
+
+// --- 1a. Cloud Masking & Scaling Sentinel-2 L2A (Cloud Score+ & SCL) ---
+function preprocessS2(image) {
+  // Ambang 0.50 agar tanah konstruksi terang tidak mudah terbuang sebagai awan
+  var csMask = image.select('cs').gte(0.50);
+  var scl = image.select('SCL');
+  // Hindari 3 (cloud shadow), 8 (cloud medium), 9 (cloud high), 10 (cirrus)
+  var sclMask = scl.neq(3).and(scl.neq(8)).and(scl.neq(9)).and(scl.neq(10));
+
+  var optical = image.select(S2_OPTICAL).multiply(0.0001).toFloat();
+  return optical.updateMask(csMask.and(sclMask))
+                .copyProperties(image, ['system:time_start']);
 }
 
-// --- 1b. Cloud Masking Landsat 8/9 (Surface Reflectance) ---
-function maskL8Clouds(image) {
+// --- 1b. Cloud Masking & Scaling Landsat 8/9 Collection 2 Level-2 ---
+var L8_OPTICAL = ['SR_B2', 'SR_B3', 'SR_B4', 'SR_B5', 'SR_B6', 'SR_B7'];
+
+function preprocessL8(image) {
   var qa = image.select('QA_PIXEL');
-  // Bit 3: cloud shadow, Bit 4: snow, Bit 6: clear
-  var clearBit = 1 << 6;
-  var cloudBit = 1 << 3;
-  var mask = qa.bitwiseAnd(clearBit).neq(0)
-               .and(qa.bitwiseAnd(cloudBit).eq(0));
-  return image.updateMask(mask)
-              .multiply(0.0000275).add(-0.2) // scale factor L8/9
-              .copyProperties(image, ['system:time_start']);
+  var mask = qa.bitwiseAnd(1 << 1).eq(0)
+               .and(qa.bitwiseAnd(1 << 2).eq(0))
+               .and(qa.bitwiseAnd(1 << 3).eq(0))
+               .and(qa.bitwiseAnd(1 << 4).eq(0));
+
+  var optical = image.select(L8_OPTICAL)
+                     .multiply(0.0000275).add(-0.2)
+                     .clamp(0, 1)
+                     .toFloat();
+  return optical.updateMask(mask)
+                .copyProperties(image, ['system:time_start']);
 }
 
-// --- 1c. Fungsi tambah band indeks spektral ke S2 ---
+// --- 1c. Penambahan 5 Indeks Spektral (dihitung pada komposit bersih) ---
 function addIndicesS2(image) {
-  // NDVI: Normalized Difference Vegetation Index
   var ndvi = image.normalizedDifference(['B8', 'B4']).rename('NDVI');
-  // NDWI: Normalized Difference Water Index (Gao)
-  var ndwi = image.normalizedDifference(['B8', 'B11']).rename('NDWI');
-  // NDBI: Normalized Difference Built-up Index
+  var ndwi = image.normalizedDifference(['B3', 'B8']).rename('NDWI'); // McFeeters (badan air)
   var ndbi = image.normalizedDifference(['B11', 'B8']).rename('NDBI');
-  // NBR: Normalized Burn Ratio
-  var nbr = image.normalizedDifference(['B8', 'B12']).rename('NBR');
-  // SAVI: Soil-Adjusted Vegetation Index
+  var nbr  = image.normalizedDifference(['B8', 'B12']).rename('NBR');
   var savi = image.expression(
     '1.5 * (NIR - RED) / (NIR + RED + 0.5)', {
       'NIR': image.select('B8'),
       'RED': image.select('B4')
     }).rename('SAVI');
-  return image.addBands([ndvi, ndwi, ndbi, nbr, savi]);
+  return image.addBands([ndvi, ndwi, ndbi, nbr, savi]).toFloat();
 }
 
-// --- 1d. Fungsi tambah band indeks spektral ke L8/9 ---
 function addIndicesL8(image) {
   var ndvi = image.normalizedDifference(['SR_B5', 'SR_B4']).rename('NDVI');
-  var ndwi = image.normalizedDifference(['SR_B5', 'SR_B6']).rename('NDWI');
+  var ndwi = image.normalizedDifference(['SR_B3', 'SR_B5']).rename('NDWI');
   var ndbi = image.normalizedDifference(['SR_B6', 'SR_B5']).rename('NDBI');
   var nbr  = image.normalizedDifference(['SR_B5', 'SR_B7']).rename('NBR');
   var savi = image.expression(
@@ -108,435 +118,717 @@ function addIndicesL8(image) {
       'NIR': image.select('SR_B5'),
       'RED': image.select('SR_B4')
     }).rename('SAVI');
-  return image.addBands([ndvi, ndwi, ndbi, nbr, savi]);
+  return image.addBands([ndvi, ndwi, ndbi, nbr, savi]).toFloat();
 }
 
-// ============================================================
-// BAGIAN 2: MEMBANGUN KOMPOSIT CITRA PER EPOCH
-// ============================================================
+// ============================================================================
+// BAGIAN 2: MEMBANGUN KOMPOSIT BEBAS AWAN & PARAMETER CITRA
+// ============================================================================
 
-// Band Sentinel-2 yang digunakan sebagai fitur klasifikasi
-var S2_BANDS = ['B2','B3','B4','B5','B6','B7','B8','B8A','B11','B12',
-                'NDVI','NDWI','NDBI','NBR','SAVI'];
-// Band Landsat 8/9 yang digunakan
-var L8_BANDS = ['SR_B2','SR_B3','SR_B4','SR_B5','SR_B6','SR_B7',
-                'NDVI','NDWI','NDBI','NBR','SAVI'];
+var S2_BANDS = S2_OPTICAL.concat(['NDVI', 'NDWI', 'NDBI', 'NBR', 'SAVI']);
+var L8_BANDS = L8_OPTICAL.concat(['NDVI', 'NDWI', 'NDBI', 'NBR', 'SAVI']);
 
-// Fungsi membuat komposit median dari Sentinel-2
-function makeS2Composite(startDate, endDate) {
-  return ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
+function buildS2Epoch(startDate, endDate) {
+  // Filter awan < 35% sesuai ambang batas jurnal Dynamic World (Brown et al., 2022)
+  var col = ee.ImageCollection('COPERNICUS/S2_SR_HARMONIZED')
     .filterBounds(AOI)
     .filterDate(startDate, endDate)
-    .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 20))
-    .map(maskS2Clouds)
-    .map(addIndicesS2)
-    .select(S2_BANDS)
-    .median()
-    .clip(AOI);
+    .filter(ee.Filter.lt('CLOUDY_PIXEL_PERCENTAGE', 35))
+    .linkCollection(csPlus, ['cs']);
+
+  var medianOptical = col.map(preprocessS2).median().clip(AOI);
+  var composite = addIndicesS2(medianOptical).select(S2_BANDS);
+  return {collection: col, composite: composite};
 }
 
-// Fungsi membuat komposit median dari Landsat 8/9
-function makeL8Composite(startDate, endDate) {
-  // Gabung Landsat 8 + 9 (harmonized)
+function buildL8Epoch(startDate, endDate, includeL9) {
   var l8 = ee.ImageCollection('LANDSAT/LC08/C02/T1_L2')
-    .filterBounds(AOI).filterDate(startDate, endDate).map(maskL8Clouds);
-  var l9 = ee.ImageCollection('LANDSAT/LC09/C02/T1_L2')
-    .filterBounds(AOI).filterDate(startDate, endDate).map(maskL8Clouds);
-  return l8.merge(l9)
-    .map(addIndicesL8)
-    .select(L8_BANDS)
-    .median()
-    .clip(AOI);
+    .filterBounds(AOI)
+    .filterDate(startDate, endDate)
+    .filter(ee.Filter.lt('CLOUD_COVER', 60));
+
+  var col = l8;
+  if (includeL9) {
+    var l9 = ee.ImageCollection('LANDSAT/LC09/C02/T1_L2')
+      .filterBounds(AOI)
+      .filterDate(startDate, endDate)
+      .filter(ee.Filter.lt('CLOUD_COVER', 60));
+    col = l8.merge(l9);
+  }
+
+  var medianOptical = col.map(preprocessL8).median().clip(AOI);
+  var composite = addIndicesL8(medianOptical).select(L8_BANDS);
+  return {collection: col, composite: composite};
 }
 
-// === Buat komposit untuk setiap epoch ===
-print('=== Memproses komposit citra ===');
+var s2_2019 = buildS2Epoch(EPOCH_DATES[2019].start, EPOCH_DATES[2019].end);
+var s2_2021 = buildS2Epoch(EPOCH_DATES[2021].start, EPOCH_DATES[2021].end);
+var s2_2024 = buildS2Epoch(EPOCH_DATES[2024].start, EPOCH_DATES[2024].end);
 
-var composite_2019_s2 = makeS2Composite('2019-04-01', '2019-10-31');
-var composite_2021_s2 = makeS2Composite('2021-04-01', '2021-10-31');
-var composite_2024_s2 = makeS2Composite('2024-04-01', '2024-10-31');
+var l8_2019 = buildL8Epoch(EPOCH_DATES[2019].start, EPOCH_DATES[2019].end, false);
+var l8_2021 = buildL8Epoch(EPOCH_DATES[2021].start, EPOCH_DATES[2021].end, false);
+var l8_2024 = buildL8Epoch(EPOCH_DATES[2024].start, EPOCH_DATES[2024].end, true);
 
-var composite_2019_l8 = makeL8Composite('2019-04-01', '2019-10-31');
-var composite_2021_l8 = makeL8Composite('2021-04-01', '2021-10-31');
-var composite_2024_l8 = makeL8Composite('2024-04-01', '2024-10-31');
+var composite_2019_s2 = s2_2019.composite;
+var composite_2021_s2 = s2_2021.composite;
+var composite_2024_s2 = s2_2024.composite;
 
-print('Komposit S2 2019 siap:', composite_2019_s2.bandNames());
-print('Komposit S2 2024 siap:', composite_2024_s2.bandNames());
+var composite_2019_l8 = l8_2019.composite;
+var composite_2021_l8 = l8_2021.composite;
+var composite_2024_l8 = l8_2024.composite;
 
-// ============================================================
-// BAGIAN 3: VISUALISASI KOMPOSIT
-// ============================================================
+function getMeanIndices(composite) {
+  return composite.select(['NDVI', 'NDWI', 'NDBI', 'NBR', 'SAVI']).reduceRegion({
+    reducer: ee.Reducer.mean(),
+    geometry: AOI,
+    scale: 30,
+    maxPixels: 1e13,
+    tileScale: 8,
+    bestEffort: true
+  });
+}
 
-// Tambahkan ke peta
-Map.centerObject(AOI, 10);
-Map.addLayer(AOI, {color: 'FF0000'}, 'AOI Batas', false);
+// ============================================================================
+// BAGIAN 3: VISUALISASI KOMPOSIT & INDEKS SPEKTRAL
+// ============================================================================
 
-// Visualisasi RGB True Color S2
-var rgbVis = {min: 0.0, max: 0.3, bands: ['B4', 'B3', 'B2']};
-Map.addLayer(composite_2019_s2, rgbVis, 'S2 Komposit 2019 (RGB)');
-Map.addLayer(composite_2024_s2, rgbVis, 'S2 Komposit 2024 (RGB)');
+Map.centerObject(AOI, 11);
+Map.addLayer(ppuBoundary, {color: '888888'}, 'Batas Kab. PPU (Referensi)', false);
+Map.addLayer(
+  ee.Image().byte().paint({featureCollection: ee.FeatureCollection([ee.Feature(AOI)]), color: 1, width: 2}),
+  {palette: ['FF0000']},
+  'Batas AOI IKN-Sepaku'
+);
 
-// Visualisasi False Color (NIR-Red-Green) untuk deteksi vegetasi
-var falseColorVis = {min: 0.0, max: 0.5, bands: ['B8', 'B4', 'B3']};
-Map.addLayer(composite_2024_s2, falseColorVis, 'S2 2024 False Color (NIR)', false);
+var rgbVisS2 = {min: 0.02, max: 0.28, bands: ['B4', 'B3', 'B2']};
+var rgbVisL8 = {min: 0.02, max: 0.28, bands: ['SR_B4', 'SR_B3', 'SR_B2']};
+var ndviVis  = {min: -0.1, max: 0.85, palette: ['#d73027', '#fee08b', '#1a9850']};
+var ndbiVis  = {min: -0.4, max: 0.35, palette: ['#1a9850', '#ffffbf', '#d7191c']};
+var ndwiVis  = {min: -0.6, max: 0.5,  palette: ['#8c510a', '#f5f5f5', '#01665e']};
 
-// Visualisasi NDVI
-var ndviVis = {min: -0.1, max: 0.8, palette: ['#d73027','#fee08b','#1a9850']};
+Map.addLayer(composite_2019_s2, rgbVisS2, 'S2 Komposit RGB 2019', false);
+Map.addLayer(composite_2024_s2, rgbVisS2, 'S2 Komposit RGB 2024', false);
+Map.addLayer(composite_2024_l8, rgbVisL8, 'Landsat 8/9 Komposit RGB 2024', false);
 Map.addLayer(composite_2019_s2.select('NDVI'), ndviVis, 'NDVI 2019', false);
 Map.addLayer(composite_2024_s2.select('NDVI'), ndviVis, 'NDVI 2024', false);
+Map.addLayer(composite_2024_s2.select('NDBI'), ndbiVis, 'NDBI 2024 (Terbangun)', false);
+Map.addLayer(composite_2024_s2.select('NDWI'), ndwiVis, 'NDWI 2024 (Air)', false);
 
-// ============================================================
-// BAGIAN 4: DYNAMIC WORLD V1 (Metode Jurnal Referensi)
-// ============================================================
+// ============================================================================
+// BAGIAN 4: DYNAMIC WORLD V1 (REPLIKASI JURNAL BROWN ET AL., 2022)
+// ============================================================================
 
-print('\n=== Bagian 4: Dynamic World V1 ===');
-
-// Fungsi ambil modus kelas DW untuk periode tertentu
 function getDynamicWorld(startDate, endDate) {
-  var dw = ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1')
+  var dwCol = ee.ImageCollection('GOOGLE/DYNAMICWORLD/V1')
     .filterBounds(AOI)
     .filterDate(startDate, endDate);
-  // Mode = kelas yang paling sering muncul (agregasi temporal)
-  var dwMode = dw.select('label').mode().clip(AOI);
-  // Probabilitas rata-rata per kelas
-  var dwProb = dw.select([
-    'water','trees','grass','flooded_vegetation',
-    'crops','shrub_and_scrub','built','bare','snow_and_ice'
-  ]).mean().clip(AOI);
-  return {mode: dwMode, prob: dwProb};
-}
 
-var dw2019 = getDynamicWorld('2019-04-01', '2019-10-31');
-var dw2021 = getDynamicWorld('2021-04-01', '2021-10-31');
-var dw2024 = getDynamicWorld('2024-04-01', '2024-10-31');
+  // Sesuai bagian "Uncertainties" Brown et al. (2022), label 8 (Snow & Ice)
+  // kerap berasal dari awan residual; di Kalimantan Timur di-mask sebelum mode().
+  var dwClean = dwCol.map(function(img) {
+    return img.updateMask(img.select('label').neq(8));
+  });
 
-// Visualisasi Dynamic World (palet resmi dari dokumentasi GEE)
-var DW_PALETTE = [
-  '#419BDF', '#397D49', '#88B053', '#7A87C6',
-  '#E49635', '#C4281B', '#A59B8F', '#DFC35A', '#B39FE1'
-];
-var dwVis = {min: 0, max: 8, palette: DW_PALETTE};
-
-Map.addLayer(dw2019.mode, dwVis, 'Dynamic World 2019 (Mode)', false);
-Map.addLayer(dw2024.mode, dwVis, 'Dynamic World 2024 (Mode)', false);
-
-print('Dynamic World 2019 siap');
-print('Dynamic World 2024 siap');
-
-// ============================================================
-// BAGIAN 5: REKLASIFIKASI DW → 7 KELAS LOKAL
-// ============================================================
-// Mapping DW (9 kelas) → Kelas Lokal (7 kelas):
-// 0=water→0, 1=trees→1, 2=grass→2, 3=flooded_veg→3
-// 4=crops→4, 5=shrub_and_scrub→2, 6=built→5, 7=bare→6, 8=snow→6
-
-function reclassDW(dwLabel) {
-  return dwLabel.remap(
+  var dwMode = dwClean.select('label').mode().clip(AOI);
+  var dwReclass = dwMode.remap(
     [0, 1, 2, 3, 4, 5, 6, 7, 8],
     [0, 1, 2, 3, 4, 2, 5, 6, 6]
-  ).rename('class');
+  ).rename('dw_class');
+
+  return {count: dwCol.size(), mode: dwMode, reclass: dwReclass};
 }
 
-var dwClass_2019 = reclassDW(dw2019.mode);
-var dwClass_2021 = reclassDW(dw2021.mode);
-var dwClass_2024 = reclassDW(dw2024.mode);
+var dw2019 = getDynamicWorld(EPOCH_DATES[2019].start, EPOCH_DATES[2019].end);
+var dw2021 = getDynamicWorld(EPOCH_DATES[2021].start, EPOCH_DATES[2021].end);
+var dw2024 = getDynamicWorld(EPOCH_DATES[2024].start, EPOCH_DATES[2024].end);
+
+var dwClass_2019 = dw2019.reclass;
+var dwClass_2021 = dw2021.reclass;
+var dwClass_2024 = dw2024.reclass;
 
 var classVis = {min: 0, max: 6, palette: CLASS_PALETTE};
-Map.addLayer(dwClass_2019, classVis, 'DW Reklasifikasi 2019', false);
-Map.addLayer(dwClass_2024, classVis, 'DW Reklasifikasi 2024', false);
+Map.addLayer(dwClass_2019, classVis, 'Dynamic World 2019 (7 Kelas)', false);
+Map.addLayer(dwClass_2021, classVis, 'Dynamic World 2021 (7 Kelas)', false);
+Map.addLayer(dwClass_2024, classVis, 'Dynamic World 2024 (7 Kelas)', false);
 
-// ============================================================
-// BAGIAN 6: KLASIFIKASI RANDOM FOREST LOKAL
-// ============================================================
-// CATATAN: Ganti koordinat titik training sesuai kondisi lapangan!
-// Training samples ini adalah PLACEHOLDER - harus didigitasi manual
-// berdasarkan inspeksi visual citra atau referensi lapangan.
+// ============================================================================
+// BAGIAN 5: DATA SAMPEL LATIH & VALIDASI (SUPERVISED CLASSIFICATION)
+// ============================================================================
+// Pastikan seluruh titik/poligon sampel berada di DALAM kotak merah Batas AOI!
+// Untuk menggunakan sampel buatan sendiri: ubah USE_CUSTOM_SAMPLES = true;
+// ============================================================================
 
-print('\n=== Bagian 6: Random Forest Classifier ===');
+var USE_CUSTOM_SAMPLES = false;
+var MAX_TRAIN_PER_CLASS = 80;
+var MAX_VAL_PER_CLASS   = 50;
 
-// --- 6a. Training samples (EDIT KOORDINAT SESUAI LAPANGAN) ---
-// Format: ee.Feature(ee.Geometry.Point([lon, lat]), {class: ID_KELAS})
-
-var trainingPoints = ee.FeatureCollection([
-  // === Kelas 0: Badan Air ===
-  ee.Feature(ee.Geometry.Point([116.75, -1.05]), {class: 0}),
-  ee.Feature(ee.Geometry.Point([116.80, -1.10]), {class: 0}),
-  ee.Feature(ee.Geometry.Point([116.72, -1.15]), {class: 0}),
-  ee.Feature(ee.Geometry.Point([116.85, -0.90]), {class: 0}),
-  ee.Feature(ee.Geometry.Point([116.95, -1.20]), {class: 0}),
-
-  // === Kelas 1: Hutan/Pohon ===
-  ee.Feature(ee.Geometry.Point([116.55, -1.05]), {class: 1}),
-  ee.Feature(ee.Geometry.Point([116.60, -1.15]), {class: 1}),
-  ee.Feature(ee.Geometry.Point([116.50, -0.85]), {class: 1}),
-  ee.Feature(ee.Geometry.Point([116.45, -1.20]), {class: 1}),
-  ee.Feature(ee.Geometry.Point([116.58, -0.95]), {class: 1}),
-  ee.Feature(ee.Geometry.Point([116.63, -1.30]), {class: 1}),
-  ee.Feature(ee.Geometry.Point([116.42, -1.00]), {class: 1}),
-  ee.Feature(ee.Geometry.Point([116.48, -1.35]), {class: 1}),
-
-  // === Kelas 2: Semak Belukar ===
-  ee.Feature(ee.Geometry.Point([116.65, -0.85]), {class: 2}),
-  ee.Feature(ee.Geometry.Point([116.70, -1.25]), {class: 2}),
-  ee.Feature(ee.Geometry.Point([116.55, -1.35]), {class: 2}),
-  ee.Feature(ee.Geometry.Point([116.75, -0.75]), {class: 2}),
-  ee.Feature(ee.Geometry.Point([116.68, -1.00]), {class: 2}),
-
-  // === Kelas 3: Vegetasi Basah / Rawa ===
-  ee.Feature(ee.Geometry.Point([116.78, -1.25]), {class: 3}),
-  ee.Feature(ee.Geometry.Point([116.82, -1.30]), {class: 3}),
-  ee.Feature(ee.Geometry.Point([116.76, -1.20]), {class: 3}),
-  ee.Feature(ee.Geometry.Point([116.90, -1.15]), {class: 3}),
-
-  // === Kelas 4: Lahan Pertanian ===
-  ee.Feature(ee.Geometry.Point([116.88, -1.00]), {class: 4}),
-  ee.Feature(ee.Geometry.Point([116.92, -1.05]), {class: 4}),
-  ee.Feature(ee.Geometry.Point([116.85, -1.10]), {class: 4}),
-  ee.Feature(ee.Geometry.Point([116.98, -0.90]), {class: 4}),
-  ee.Feature(ee.Geometry.Point([117.00, -1.00]), {class: 4}),
-
-  // === Kelas 5: Lahan Terbangun ===
-  ee.Feature(ee.Geometry.Point([116.85, -1.20]), {class: 5}), // area IKN
-  ee.Feature(ee.Geometry.Point([116.90, -1.25]), {class: 5}), // area IKN
-  ee.Feature(ee.Geometry.Point([116.80, -1.30]), {class: 5}),
-  ee.Feature(ee.Geometry.Point([116.95, -1.15]), {class: 5}),
-  ee.Feature(ee.Geometry.Point([117.05, -1.05]), {class: 5}),
-  ee.Feature(ee.Geometry.Point([117.00, -1.20]), {class: 5}),
-
-  // === Kelas 6: Tanah Terbuka / Lahan Kosong ===
-  ee.Feature(ee.Geometry.Point([116.87, -1.08]), {class: 6}),
-  ee.Feature(ee.Geometry.Point([116.93, -1.12]), {class: 6}),
-  ee.Feature(ee.Geometry.Point([116.75, -1.35]), {class: 6}),
-  ee.Feature(ee.Geometry.Point([116.82, -1.38]), {class: 6}),
-]);
-
-// Tambahkan training points ke peta untuk verifikasi
-Map.addLayer(trainingPoints, {color: 'yellow'}, 'Training Points', false);
-
-// --- 6b. Sample nilai piksel dari komposit S2 pada titik training ---
-var trainingFeatures = composite_2024_s2.sampleRegions({
-  collection: trainingPoints,
-  properties: ['class'],
-  scale: 10,         // resolusi Sentinel-2
-  tileScale: 4,
-  geometries: true
-});
-
-print('Jumlah training samples:', trainingFeatures.size());
-
-// --- 6c. Latih model Random Forest ---
-var rfClassifier = ee.Classifier.smileRandomForest({
-  numberOfTrees: 150,     // jumlah pohon keputusan
-  variablesPerSplit: 5,   // fitur per split
-  minLeafPopulation: 1,
-  bagFraction: 0.5,
-  seed: 42
-}).train({
-  features: trainingFeatures,
-  classProperty: 'class',
-  inputProperties: S2_BANDS
-});
-
-// --- 6d. Terapkan classifier ke seluruh komposit ---
-var rfClass_2019 = composite_2019_s2.classify(rfClassifier).rename('class');
-var rfClass_2021 = composite_2021_s2.classify(rfClassifier).rename('class');
-var rfClass_2024 = composite_2024_s2.classify(rfClassifier).rename('class');
-
-// Visualisasi hasil RF
-Map.addLayer(rfClass_2019, classVis, 'RF Klasifikasi 2019', false);
-Map.addLayer(rfClass_2021, classVis, 'RF Klasifikasi 2021', false);
-Map.addLayer(rfClass_2024, classVis, 'RF Klasifikasi 2024');
-
-print('Random Forest classifier berhasil dilatih!');
-print('Feature importance:', rfClassifier.explain());
-
-// ============================================================
-// BAGIAN 7: VALIDASI AKURASI (CONFUSION MATRIX)
-// ============================================================
-
-print('\n=== Bagian 7: Uji Akurasi ===');
-
-// --- 7a. Bagi training data: 70% train, 30% validasi ---
-var withRandom = trainingFeatures.randomColumn('random', 42);
-var trainSplit = withRandom.filter(ee.Filter.lt('random', 0.7));
-var valSplit   = withRandom.filter(ee.Filter.gte('random', 0.7));
-
-// Re-train dengan data latih saja
-var rfFinal = ee.Classifier.smileRandomForest({
-  numberOfTrees: 150,
-  variablesPerSplit: 5,
-  seed: 42
-}).train({
-  features: trainSplit,
-  classProperty: 'class',
-  inputProperties: S2_BANDS
-});
-
-// Klasifikasi ulang dan validasi
-var validatedData = valSplit.classify(rfFinal, 'predicted');
-
-// Hitung confusion matrix
-var confMatrix = validatedData.errorMatrix('class', 'predicted');
-
-print('=== HASIL UJI AKURASI ===');
-print('Confusion Matrix:', confMatrix);
-print('Overall Accuracy (OA):', confMatrix.accuracy());
-print('Kappa Coefficient:', confMatrix.kappa());
-print("Producer's Accuracy:", confMatrix.producersAccuracy());
-print("Consumer's Accuracy:", confMatrix.consumersAccuracy());
-
-// ============================================================
-// BAGIAN 8: CHANGE DETECTION (Deteksi Perubahan)
-// ============================================================
-
-print('\n=== Bagian 8: Change Detection ===');
-
-// --- 8a. Post-classification change: 2019 → 2024 ---
-// Encode perubahan: fromClass * 10 + toClass (max: 69)
-var changeMap = rfClass_2024.multiply(10).add(rfClass_2019).rename('change');
-
-// Peta perubahan biner (apakah terjadi perubahan atau tidak?)
-var changeMask = rfClass_2024.neq(rfClass_2019).rename('changed');
-
-Map.addLayer(changeMask,
-  {min: 0, max: 1, palette: ['#FFFFFF', '#FF0000']},
-  'Area Berubah 2019→2024');
-
-// --- 8b. Fokus: Deteksi deforestasi (Hutan → Non-Hutan) ---
-var deforestation = rfClass_2019.eq(1).and(rfClass_2024.neq(1));
-Map.addLayer(deforestation,
-  {min: 0, max: 1, palette: ['#FFFFFF', '#8B0000']},
-  'Deforestasi 2019→2024', false);
-
-// --- 8c. Deteksi urbanisasi (Non-Terbangun → Terbangun) ---
-var urbanization = rfClass_2019.neq(5).and(rfClass_2024.eq(5));
-Map.addLayer(urbanization,
-  {min: 0, max: 1, palette: ['#FFFFFF', '#FF4500']},
-  'Urbanisasi 2019→2024', false);
-
-// --- 8d. Hitung luasan per kelas LULC ---
-function calcArea(classImage, label) {
-  var areaImage = ee.Image.pixelArea().divide(10000); // dalam hektar
-  var stats = areaImage.addBands(classImage).reduceRegion({
-    reducer: ee.Reducer.sum().group({
-      groupField: 1,
-      groupName: 'class'
-    }),
-    geometry: AOI,
-    scale: 10,
-    maxPixels: 1e13,
-    tileScale: 4
+function tagClass(geomOrFc, classId) {
+  var fc = (geomOrFc instanceof ee.Geometry)
+    ? ee.FeatureCollection(geomOrFc.geometries().map(function(g) {
+        return ee.Feature(ee.Geometry(g));
+      }))
+    : ee.FeatureCollection(geomOrFc);
+  return fc.map(function(f) {
+    return f.set('class', classId);
   });
-  print('=== Luasan Kelas LULC (' + label + ') dalam Hektar ===', stats);
 }
 
-calcArea(rfClass_2019, '2019');
-calcArea(rfClass_2021, '2021');
-calcArea(rfClass_2024, '2024');
+var starterSamples = ee.FeatureCollection([
+  // --- 0: Badan Air ---
+  ee.Feature(ee.Geometry.Point([116.7550, -1.1600]), {class: 0}),
+  ee.Feature(ee.Geometry.Point([116.7420, -1.1400]), {class: 0}),
+  ee.Feature(ee.Geometry.Point([116.7320, -1.1200]), {class: 0}),
+  ee.Feature(ee.Geometry.Point([116.7250, -1.1000]), {class: 0}),
+  ee.Feature(ee.Geometry.Point([116.7350, -1.0800]), {class: 0}),
+  ee.Feature(ee.Geometry.Point([116.7520, -1.0550]), {class: 0}),
+  ee.Feature(ee.Geometry.Point([116.7680, -1.0320]), {class: 0}),
+  ee.Feature(ee.Geometry.Point([116.8420, -0.9050]), {class: 0}),
+  ee.Feature(ee.Geometry.Point([116.8480, -0.9000]), {class: 0}),
+  ee.Feature(ee.Geometry.Point([116.7650, -1.1680]), {class: 0}),
+  // --- 1: Hutan / Pohon ---
+  ee.Feature(ee.Geometry.Point([116.5850, -0.9200]), {class: 1}),
+  ee.Feature(ee.Geometry.Point([116.5950, -0.9600]), {class: 1}),
+  ee.Feature(ee.Geometry.Point([116.6100, -1.0200]), {class: 1}),
+  ee.Feature(ee.Geometry.Point([116.6200, -0.8700]), {class: 1}),
+  ee.Feature(ee.Geometry.Point([116.6450, -0.8500]), {class: 1}),
+  ee.Feature(ee.Geometry.Point([116.6600, -0.9000]), {class: 1}),
+  ee.Feature(ee.Geometry.Point([116.5750, -1.0600]), {class: 1}),
+  ee.Feature(ee.Geometry.Point([116.6050, -1.1100]), {class: 1}),
+  ee.Feature(ee.Geometry.Point([116.8650, -0.8550]), {class: 1}),
+  ee.Feature(ee.Geometry.Point([116.8800, -0.8800]), {class: 1}),
+  // --- 2: Semak Belukar ---
+  ee.Feature(ee.Geometry.Point([116.6550, -1.0350]), {class: 2}),
+  ee.Feature(ee.Geometry.Point([116.6700, -1.0550]), {class: 2}),
+  ee.Feature(ee.Geometry.Point([116.6950, -1.0450]), {class: 2}),
+  ee.Feature(ee.Geometry.Point([116.7250, -0.9150]), {class: 2}),
+  ee.Feature(ee.Geometry.Point([116.7450, -0.8850]), {class: 2}),
+  ee.Feature(ee.Geometry.Point([116.7850, -0.8750]), {class: 2}),
+  ee.Feature(ee.Geometry.Point([116.6300, -1.0850]), {class: 2}),
+  ee.Feature(ee.Geometry.Point([116.6850, -1.1250]), {class: 2}),
+  ee.Feature(ee.Geometry.Point([116.8200, -0.9950]), {class: 2}),
+  ee.Feature(ee.Geometry.Point([116.8550, -1.0150]), {class: 2}),
+  // --- 3: Vegetasi Basah / Mangrove ---
+  ee.Feature(ee.Geometry.Point([116.7620, -1.0280]), {class: 3}),
+  ee.Feature(ee.Geometry.Point([116.7750, -1.0350]), {class: 3}),
+  ee.Feature(ee.Geometry.Point([116.7820, -1.0500]), {class: 3}),
+  ee.Feature(ee.Geometry.Point([116.7480, -1.0720]), {class: 3}),
+  ee.Feature(ee.Geometry.Point([116.7180, -1.0880]), {class: 3}),
+  ee.Feature(ee.Geometry.Point([116.7120, -1.1120]), {class: 3}),
+  ee.Feature(ee.Geometry.Point([116.7580, -1.1150]), {class: 3}),
+  ee.Feature(ee.Geometry.Point([116.7720, -1.1320]), {class: 3}),
+  ee.Feature(ee.Geometry.Point([116.7880, -1.1480]), {class: 3}),
+  ee.Feature(ee.Geometry.Point([116.7220, -1.1450]), {class: 3}),
+  // --- 4: Lahan Pertanian ---
+  ee.Feature(ee.Geometry.Point([116.7850, -0.9350]), {class: 4}),
+  ee.Feature(ee.Geometry.Point([116.8050, -0.9250]), {class: 4}),
+  ee.Feature(ee.Geometry.Point([116.8180, -0.9150]), {class: 4}),
+  ee.Feature(ee.Geometry.Point([116.8280, -0.9380]), {class: 4}),
+  ee.Feature(ee.Geometry.Point([116.7980, -0.9550]), {class: 4}),
+  ee.Feature(ee.Geometry.Point([116.8350, -0.9620]), {class: 4}),
+  ee.Feature(ee.Geometry.Point([116.8620, -0.9450]), {class: 4}),
+  ee.Feature(ee.Geometry.Point([116.7620, -0.9450]), {class: 4}),
+  ee.Feature(ee.Geometry.Point([116.7420, -0.9650]), {class: 4}),
+  ee.Feature(ee.Geometry.Point([116.8750, -0.9750]), {class: 4}),
+  // --- 5: Lahan Terbangun ---
+  ee.Feature(ee.Geometry.Point([116.7090, -0.9730]), {class: 5}),
+  ee.Feature(ee.Geometry.Point([116.7120, -0.9680]), {class: 5}),
+  ee.Feature(ee.Geometry.Point([116.7050, -0.9650]), {class: 5}),
+  ee.Feature(ee.Geometry.Point([116.7160, -0.9780]), {class: 5}),
+  ee.Feature(ee.Geometry.Point([116.7250, -0.9550]), {class: 5}),
+  ee.Feature(ee.Geometry.Point([116.7620, -0.9220]), {class: 5}),
+  ee.Feature(ee.Geometry.Point([116.8150, -0.9180]), {class: 5}),
+  ee.Feature(ee.Geometry.Point([116.8350, -1.1480]), {class: 5}),
+  ee.Feature(ee.Geometry.Point([116.8550, -1.1580]), {class: 5}),
+  ee.Feature(ee.Geometry.Point([116.6850, -1.1550]), {class: 5}),
+  // --- 6: Tanah Terbuka ---
+  ee.Feature(ee.Geometry.Point([116.6980, -0.9780]), {class: 6}),
+  ee.Feature(ee.Geometry.Point([116.7020, -0.9850]), {class: 6}),
+  ee.Feature(ee.Geometry.Point([116.7180, -0.9620]), {class: 6}),
+  ee.Feature(ee.Geometry.Point([116.7220, -0.9880]), {class: 6}),
+  ee.Feature(ee.Geometry.Point([116.6900, -0.9650]), {class: 6}),
+  ee.Feature(ee.Geometry.Point([116.7350, -0.9920]), {class: 6}),
+  ee.Feature(ee.Geometry.Point([116.7480, -0.9820]), {class: 6}),
+  ee.Feature(ee.Geometry.Point([116.6780, -0.9920]), {class: 6}),
+  ee.Feature(ee.Geometry.Point([116.8280, -0.9020]), {class: 6}),
+  ee.Feature(ee.Geometry.Point([116.8450, -1.1320]), {class: 6})
+]);
 
-// ============================================================
-// BAGIAN 9: EKSPOR HASIL KE GOOGLE DRIVE
-// ============================================================
+var rawSamplesAll = starterSamples;
+var sampleSourceMsg = 'PERHATIAN: Menggunakan starterSamples bawaan (70 titik).';
+if (USE_CUSTOM_SAMPLES) {
+  rawSamplesAll = tagClass(fc_air, 0)
+    .merge(tagClass(fc_hutan, 1))
+    .merge(tagClass(fc_semak, 2))
+    .merge(tagClass(fc_basah, 3))
+    .merge(tagClass(fc_pertanian, 4))
+    .merge(tagClass(fc_terbangun, 5))
+    .merge(tagClass(fc_terbuka, 6));
+  sampleSourceMsg = 'Menggunakan CUSTOM Geometry Imports (maks. ' +
+                    MAX_TRAIN_PER_CLASS + ' train + ' + MAX_VAL_PER_CLASS + ' val per kelas).';
+}
 
-print('\n=== Bagian 9: Ekspor ke Google Drive ===');
+// Pastikan hanya sampel di dalam AOI yang dipakai
+var rawSamples = rawSamplesAll.filterBounds(AOI);
+Map.addLayer(rawSamples, {color: 'FFFF00'}, 'Sampel Latih & Validasi', false);
 
-// Fungsi ekspor generik
-function exportToDrive(image, filename, description) {
+function expandFeaturesToPoints(fc, classId, maxPts, seed) {
+  var withArea = fc.map(function(f) {
+    return f.set('_area', f.geometry(10).area(10));
+  });
+  var ptFc = withArea.filter(ee.Filter.lte('_area', 50))
+                     .map(function(f) { return f.set('class', classId); });
+  var polyFc = withArea.filter(ee.Filter.gt('_area', 50));
+
+  var polyPts = polyFc.map(function(f) {
+    return ee.FeatureCollection.randomPoints({
+      region: f.geometry(10),
+      points: 30,
+      seed: seed,
+      maxError: 10
+    }).map(function(pt) { return pt.set('class', classId); });
+  }).flatten();
+
+  return ptFc.merge(polyPts).randomColumn('rnd2', seed).sort('rnd2').limit(maxPts);
+}
+
+var trainPtsAll = ee.FeatureCollection([]);
+var valPtsAll   = ee.FeatureCollection([]);
+
+for (var c = 0; c <= 6; c++) {
+  var sub = rawSamples.filter(ee.Filter.eq('class', c));
+  var nTotal = sub.size();
+  var hasArea = sub.geometry(10).area(10).gt(500);
+
+  var baseItems = ee.FeatureCollection(ee.Algorithms.If(
+    nTotal.eq(1).and(hasArea),
+    ee.FeatureCollection.randomPoints({
+      region: sub.geometry(10),
+      points: MAX_TRAIN_PER_CLASS + MAX_VAL_PER_CLASS,
+      seed: 42 + c,
+      maxError: 10
+    }).map(function(f) { return f.set('class', c); }),
+    sub
+  ));
+
+  var sortedItems = baseItems.randomColumn('rand', 100 + c).sort('rand');
+  var mTotal = sortedItems.size();
+  var mTrain = mTotal.multiply(0.7).round().min(mTotal.subtract(1)).max(1);
+
+  var trainRaw = ee.FeatureCollection(ee.Algorithms.If(
+    mTotal.gt(1),
+    ee.FeatureCollection(sortedItems.toList(mTotal.max(1)).slice(0, mTrain)),
+    sortedItems
+  ));
+  var valRaw = ee.FeatureCollection(ee.Algorithms.If(
+    mTotal.gt(1),
+    ee.FeatureCollection(sortedItems.toList(mTotal.max(1)).slice(mTrain)),
+    ee.FeatureCollection([])
+  ));
+
+  var trainClsPts = expandFeaturesToPoints(trainRaw, c, MAX_TRAIN_PER_CLASS, 200 + c);
+  var valClsPts   = expandFeaturesToPoints(valRaw, c, MAX_VAL_PER_CLASS, 300 + c);
+
+  trainPtsAll = trainPtsAll.merge(trainClsPts);
+  valPtsAll   = valPtsAll.merge(valClsPts);
+}
+
+// Ekstraksi nilai piksel komposit 2024
+var trainFeaturesS2 = composite_2024_s2.sampleRegions({
+  collection: trainPtsAll,
+  properties: ['class'],
+  scale: 10,
+  tileScale: 8,
+  geometries: true
+}).filter(ee.Filter.notNull(S2_BANDS));
+
+var valFeaturesS2 = composite_2024_s2.sampleRegions({
+  collection: valPtsAll,
+  properties: ['class'],
+  scale: 10,
+  tileScale: 8,
+  geometries: true
+}).filter(ee.Filter.notNull(S2_BANDS));
+
+var trainFeaturesL8 = composite_2024_l8.sampleRegions({
+  collection: trainPtsAll,
+  properties: ['class'],
+  scale: 30,
+  tileScale: 8,
+  geometries: true
+}).filter(ee.Filter.notNull(L8_BANDS));
+
+var valFeaturesL8 = composite_2024_l8.sampleRegions({
+  collection: valPtsAll,
+  properties: ['class'],
+  scale: 30,
+  tileScale: 8,
+  geometries: true
+}).filter(ee.Filter.notNull(L8_BANDS));
+
+// ============================================================================
+// BAGIAN 6: KLASIFIKASI SUPERVISED (RANDOM FOREST MULTI-SENSOR)
+// ============================================================================
+
+var rfS2 = ee.Classifier.smileRandomForest({
+  numberOfTrees: 60,
+  variablesPerSplit: 4,
+  minLeafPopulation: 2,
+  bagFraction: 0.632,
+  seed: 42
+}).train({
+  features: trainFeaturesS2,
+  classProperty: 'class',
+  inputProperties: S2_BANDS
+});
+
+var rfClass_2019 = composite_2019_s2.classify(rfS2).rename('class');
+var rfClass_2021 = composite_2021_s2.classify(rfS2).rename('class');
+var rfClass_2024 = composite_2024_s2.classify(rfS2).rename('class');
+
+var rfL8 = ee.Classifier.smileRandomForest({
+  numberOfTrees: 60,
+  variablesPerSplit: 3,
+  minLeafPopulation: 2,
+  bagFraction: 0.632,
+  seed: 42
+}).train({
+  features: trainFeaturesL8,
+  classProperty: 'class',
+  inputProperties: L8_BANDS
+});
+
+var rfL8_2019 = composite_2019_l8.classify(rfL8).rename('class');
+var rfL8_2021 = composite_2021_l8.classify(rfL8).rename('class');
+var rfL8_2024 = composite_2024_l8.classify(rfL8).rename('class');
+
+Map.addLayer(rfClass_2019, classVis, 'RF Sentinel-2 2019', false);
+Map.addLayer(rfClass_2021, classVis, 'RF Sentinel-2 2021', false);
+Map.addLayer(rfClass_2024, classVis, 'RF Sentinel-2 2024');
+Map.addLayer(rfL8_2024, classVis, 'RF Landsat 8/9 2024 (30m)', false);
+
+// ============================================================================
+// BAGIAN 7: UJI AKURASI APPLE-TO-APPLE (RF S2 vs RF L8/9 vs DYNAMIC WORLD)
+// ============================================================================
+
+function formatAccuracyDict(errMatrix) {
+  return ee.Dictionary({
+    '1_Overall_Accuracy': errMatrix.accuracy(),
+    '2_Kappa': errMatrix.kappa(),
+    '3_Producers_Accuracy': errMatrix.producersAccuracy(),
+    '4_Users_Accuracy': errMatrix.consumersAccuracy(),
+    '5_Confusion_Matrix': errMatrix.array()
+  });
+}
+
+var valPredS2 = valFeaturesS2.classify(rfS2, 'predicted');
+var cmRfS2    = valPredS2.errorMatrix('class', 'predicted');
+
+var valPredL8 = valFeaturesL8.classify(rfL8, 'predicted');
+var cmRfL8    = valPredL8.errorMatrix('class', 'predicted');
+
+var valDwS2 = dwClass_2024.sampleRegions({
+  collection: valPtsAll,
+  properties: ['class'],
+  scale: 10,
+  tileScale: 8,
+  geometries: true
+}).filter(ee.Filter.notNull(['dw_class']));
+var cmDw = valDwS2.errorMatrix('class', 'dw_class');
+
+var rfExplain = ee.Dictionary(rfS2.explain());
+
+// ============================================================================
+// BAGIAN 8: CHANGE DETECTION & STATISTIK LUASAN (2019 -> 2021 -> 2024)
+// ============================================================================
+
+function getClassAreaDict(classImage, scale) {
+  var areaHa = ee.Image.pixelArea().divide(10000);
+  var stats = areaHa.addBands(classImage.rename('class')).reduceRegion({
+    reducer: ee.Reducer.sum().group({groupField: 1, groupName: 'class'}),
+    geometry: AOI,
+    scale: scale,
+    maxPixels: 1e13,
+    tileScale: 16,
+    bestEffort: true
+  });
+  var groups = ee.List(stats.get('groups'));
+  var keys = groups.map(function(item) {
+    var cls = ee.Number(ee.Dictionary(item).get('class')).toInt().min(6).max(0);
+    return ee.String(cls).cat('_').cat(ee.List(CLASS_LABELS).get(cls));
+  });
+  var vals = groups.map(function(item) {
+    return ee.Number(ee.Dictionary(item).get('sum')).multiply(100).round().divide(100);
+  });
+  return ee.Dictionary.fromLists(keys, vals);
+}
+
+var rfArea2019 = getClassAreaDict(rfClass_2019, STATS_SCALE);
+var rfArea2021 = getClassAreaDict(rfClass_2021, STATS_SCALE);
+var rfArea2024 = getClassAreaDict(rfClass_2024, STATS_SCALE);
+
+var dwArea2019 = getClassAreaDict(dwClass_2019, STATS_SCALE);
+var dwArea2021 = getClassAreaDict(dwClass_2021, STATS_SCALE);
+var dwArea2024 = getClassAreaDict(dwClass_2024, STATS_SCALE);
+
+var l8Area2024 = getClassAreaDict(rfL8_2024, 30);
+
+var changeMap     = rfClass_2019.multiply(10).add(rfClass_2024).rename('change');
+var changeMask    = rfClass_2024.neq(rfClass_2019).rename('changed');
+var deforestation = rfClass_2019.eq(1).and(rfClass_2024.neq(1)).rename('deforestation');
+var urbanization  = rfClass_2019.neq(5).and(rfClass_2024.eq(5)).rename('urbanization');
+
+Map.addLayer(changeMask.selfMask(), {palette: ['#FF0000']}, 'Area Berubah 2019->2024', false);
+Map.addLayer(deforestation.selfMask(), {palette: ['#8B0000']}, 'Deforestasi 2019->2024', false);
+Map.addLayer(urbanization.selfMask(), {palette: ['#FF6D00']}, 'Urbanisasi 2019->2024', false);
+
+var areaHaImg = ee.Image.pixelArea().divide(10000);
+var transStats = areaHaImg.addBands(changeMap).reduceRegion({
+  reducer: ee.Reducer.sum().group({groupField: 1, groupName: 'code'}),
+  geometry: AOI,
+  scale: STATS_SCALE,
+  maxPixels: 1e13,
+  tileScale: 16,
+  bestEffort: true
+});
+var transGroups = ee.List(transStats.get('groups'));
+
+var transFc = ee.FeatureCollection(transGroups.map(function(item) {
+  var d = ee.Dictionary(item);
+  var code = ee.Number(d.get('code')).toInt();
+  var fromCls = code.divide(10).floor().toInt().min(6).max(0);
+  var toCls   = code.mod(10).toInt().min(6).max(0);
+  var area    = ee.Number(d.get('sum')).multiply(100).round().divide(100);
+  var label   = ee.String(ee.List(CLASS_LABELS).get(fromCls))
+                  .cat(' -> ')
+                  .cat(ee.List(CLASS_LABELS).get(toCls));
+  return ee.Feature(null, {
+    label: label,
+    fromCls: fromCls,
+    toCls: toCls,
+    area_ha: area
+  });
+}));
+
+var transDict = ee.Dictionary.fromLists(
+  transFc.aggregate_array('label'),
+  transFc.aggregate_array('area_ha')
+);
+
+var deforestAreaHa = ee.Number(
+  transFc.filter(ee.Filter.eq('fromCls', 1)).filter(ee.Filter.neq('toCls', 1))
+         .aggregate_sum('area_ha')
+).multiply(100).round().divide(100);
+
+var urbanAreaHa = ee.Number(
+  transFc.filter(ee.Filter.neq('fromCls', 5)).filter(ee.Filter.eq('toCls', 5))
+         .aggregate_sum('area_ha')
+).multiply(100).round().divide(100);
+
+var changedAreaHa = ee.Number(
+  transFc.map(function(f) {
+    return f.set('is_changed', ee.Number(f.get('fromCls')).neq(ee.Number(f.get('toCls'))));
+  }).filter(ee.Filter.eq('is_changed', 1)).aggregate_sum('area_ha')
+).multiply(100).round().divide(100);
+
+var stableAreaHa = ee.Number(
+  transFc.map(function(f) {
+    return f.set('is_stable', ee.Number(f.get('fromCls')).eq(ee.Number(f.get('toCls'))));
+  }).filter(ee.Filter.eq('is_stable', 1)).aggregate_sum('area_ha')
+).multiply(100).round().divide(100);
+
+// ============================================================================
+// EKSEKUSI CONSOLE BERURUTAN (TIAP REQUEST KECIL AGAR BEBAS TIMEOUT / ERROR)
+// ============================================================================
+
+print('Memproses statistik secara bertahap (tunggu sampai STEP 5 selesai)...');
+print(sampleSourceMsg);
+
+var step1Obj = ee.Dictionary({
+  AOI_km2: AOI.area(10).divide(1e6),
+  AOI_hektar: AOI.area(10).divide(1e4),
+  Jumlah_Scene: ee.Dictionary({
+    S2_2019: s2_2019.collection.size(),
+    S2_2021: s2_2021.collection.size(),
+    S2_2024: s2_2024.collection.size(),
+    L8_2019: l8_2019.collection.size(),
+    L8_2021: l8_2021.collection.size(),
+    L8_9_2024: l8_2024.collection.size(),
+    DW_2019: dw2019.count,
+    DW_2021: dw2021.count,
+    DW_2024: dw2024.count
+  }),
+  Sampel_Total_Input: rawSamplesAll.aggregate_histogram('class'),
+  Sampel_Dalam_AOI: rawSamples.aggregate_histogram('class'),
+  Training_Terpakai_S2: trainFeaturesS2.aggregate_histogram('class'),
+  Validasi_Terpakai_S2: valFeaturesS2.aggregate_histogram('class')
+});
+
+var step2Obj = ee.Dictionary({
+  S2_2019: getMeanIndices(composite_2019_s2),
+  S2_2021: getMeanIndices(composite_2021_s2),
+  S2_2024: getMeanIndices(composite_2024_s2)
+});
+
+var step3AObj = ee.Dictionary({
+  OOB_Error_RF_S2: rfExplain.get('outOfBagErrorEstimate'),
+  Feature_Importance_RF_S2: rfExplain.get('importance'),
+  Akurasi_RF_S2_10m: formatAccuracyDict(cmRfS2)
+});
+
+var step3BObj = ee.Dictionary({
+  Akurasi_RF_L8_30m: formatAccuracyDict(cmRfL8),
+  Akurasi_DynamicWorld_10m: formatAccuracyDict(cmDw)
+});
+
+var step4DObj = ee.Dictionary({
+  Luas_DynamicWorld_ha: ee.Dictionary({'2019': dwArea2019, '2021': dwArea2021, '2024': dwArea2024}),
+  Luas_RF_L8_2024_ha: l8Area2024
+});
+
+var step5Obj = ee.Dictionary({
+  Ringkasan_Perubahan_Kritis_ha: ee.Dictionary({
+    Deforestasi_Hutan_ke_NonHutan: deforestAreaHa,
+    Urbanisasi_NonTerbangun_ke_Terbangun: urbanAreaHa,
+    Total_Area_Berubah: changedAreaHa,
+    Total_Area_Stabil: stableAreaHa
+  }),
+  Matriks_Transisi_2019_2024_ha: transDict
+});
+
+function runStep(label, eeObj, onDone) {
+  eeObj.evaluate(function(res, err) {
+    if (err) {
+      print(label + ' [ERROR]:', err);
+      if (onDone) onDone(null);
+    } else {
+      print(label + '\n' + JSON.stringify(res, null, 2));
+      if (onDone) onDone(res);
+    }
+  });
+}
+
+// Jalankan berurutan 1 -> 2 -> 3A -> 3B -> 4A -> 4B -> 4C -> 4D -> 5
+runStep('=== STEP 1: AOI, JUMLAH SCENE & SAMPEL ===', step1Obj, function() {
+  runStep('=== STEP 2: RATA-RATA INDEKS SPEKTRAL ===', step2Obj, function() {
+    runStep('=== STEP 3A: AKURASI & FEATURE IMPORTANCE RF SENTINEL-2 ===', step3AObj, function(res3a) {
+      if (res3a && res3a.Feature_Importance_RF_S2) {
+        var imp = res3a.Feature_Importance_RF_S2;
+        var rows = Object.keys(imp).map(function(k) { return [k, imp[k]]; });
+        rows.sort(function(a, b) { return b[1] - a[1]; });
+        var impTable = [['Band / Indeks', 'Importance']].concat(rows);
+        print(ui.Chart(impTable)
+          .setChartType('ColumnChart')
+          .setOptions({
+            title: 'Feature Importance Random Forest (Sentinel-2 + Indeks Spektral)',
+            hAxis: {title: 'Band / Indeks'},
+            vAxis: {title: 'Importance Score'},
+            legend: {position: 'none'},
+            colors: ['#2E7D32']
+          }));
+      }
+
+      runStep('=== STEP 3B: AKURASI RF LANDSAT & DYNAMIC WORLD ===', step3BObj, function() {
+        runStep('=== STEP 4A: LUAS RF SENTINEL-2 2019 (HEKTAR) ===', rfArea2019, function(r19) {
+          runStep('=== STEP 4B: LUAS RF SENTINEL-2 2021 (HEKTAR) ===', rfArea2021, function(r21) {
+            runStep('=== STEP 4C: LUAS RF SENTINEL-2 2024 (HEKTAR) ===', rfArea2024, function(r24) {
+              if (r19 && r21 && r24) {
+                var areaTable = [['Kelas LULC', '2019', '2021', '2024']];
+                for (var i = 0; i < CLASS_LABELS.length; i++) {
+                  var key = i + '_' + CLASS_LABELS[i];
+                  areaTable.push([
+                    key,
+                    r19[key] ? r19[key] : 0,
+                    r21[key] ? r21[key] : 0,
+                    r24[key] ? r24[key] : 0
+                  ]);
+                }
+                print(ui.Chart(areaTable)
+                  .setChartType('ColumnChart')
+                  .setOptions({
+                    title: 'Perubahan Luas Tutupan Lahan RF Sentinel-2 (2019 vs 2021 vs 2024)',
+                    hAxis: {title: 'Kelas LULC'},
+                    vAxis: {title: 'Luas (Hektar)'},
+                    colors: ['#66BB6A', '#FFA726', '#EF5350']
+                  }));
+              }
+
+              runStep('=== STEP 4D: LUAS DYNAMIC WORLD & LANDSAT (HEKTAR) ===', step4DObj, function() {
+                runStep('=== STEP 5: CHANGE DETECTION & MATRIKS TRANSISI ===', step5Obj, null);
+              });
+            });
+          });
+        });
+      });
+    });
+  });
+});
+
+// ============================================================================
+// BAGIAN 9: EKSPOR HASIL PETA KE GOOGLE DRIVE (UNTUK LAYOUT QGIS / ARCGIS)
+// ============================================================================
+
+function exportRaster(image, name, scale) {
   Export.image.toDrive({
-    image: image.toInt16(),
-    description: description,
+    image: image,
+    description: name,
     folder: 'PJJ_IKN_LULC',
-    fileNamePrefix: filename,
+    fileNamePrefix: name,
     region: AOI,
-    scale: 10,
+    scale: scale,
     maxPixels: 1e13,
     crs: 'EPSG:4326',
     fileFormat: 'GeoTIFF'
   });
 }
 
-// Ekspor klasifikasi RF
-exportToDrive(rfClass_2019, 'RF_LULC_IKN_2019', 'RF_LULC_IKN_2019');
-exportToDrive(rfClass_2021, 'RF_LULC_IKN_2021', 'RF_LULC_IKN_2021');
-exportToDrive(rfClass_2024, 'RF_LULC_IKN_2024', 'RF_LULC_IKN_2024');
+exportRaster(rfClass_2019.toUint8(), 'RF_S2_LULC_IKN_2019', 10);
+exportRaster(rfClass_2021.toUint8(), 'RF_S2_LULC_IKN_2021', 10);
+exportRaster(rfClass_2024.toUint8(), 'RF_S2_LULC_IKN_2024', 10);
+exportRaster(rfL8_2024.toUint8(),    'RF_L8_LULC_IKN_2024', 30);
+exportRaster(dwClass_2019.toUint8(), 'DW_LULC_IKN_2019', 10);
+exportRaster(dwClass_2024.toUint8(), 'DW_LULC_IKN_2024', 10);
 
-// Ekspor Dynamic World
-exportToDrive(dwClass_2019, 'DW_LULC_IKN_2019', 'DW_LULC_IKN_2019');
-exportToDrive(dwClass_2024, 'DW_LULC_IKN_2024', 'DW_LULC_IKN_2024');
+exportRaster(changeMap.toUint8(),     'ChangeMap_FromTo_2019_2024', 10);
+exportRaster(deforestation.toUint8(), 'Deforestation_2019_2024', 10);
+exportRaster(urbanization.toUint8(),  'Urbanization_2019_2024', 10);
+exportRaster(composite_2019_s2.select('NDVI').toFloat(), 'S2_NDVI_IKN_2019', 10);
+exportRaster(composite_2024_s2.select('NDVI').toFloat(), 'S2_NDVI_IKN_2024', 10);
+exportRaster(composite_2024_s2.select('NDBI').toFloat(), 'S2_NDBI_IKN_2024', 10);
 
-// Ekspor change detection
-exportToDrive(changeMask.toUint8(), 'ChangeDetection_2019_2024',
-              'ChangeDetection_IKN_2019_2024');
-exportToDrive(deforestation.toUint8(), 'Deforestation_2019_2024',
-              'Deforestation_IKN_2019_2024');
-exportToDrive(urbanization.toUint8(), 'Urbanization_2019_2024',
-              'Urbanization_IKN_2019_2024');
+exportRaster(
+  composite_2019_s2.select(['B4', 'B3', 'B2']).divide(0.3).clamp(0, 1).multiply(255).toUint8(),
+  'S2_RGB_IKN_2019', 10
+);
+exportRaster(
+  composite_2024_s2.select(['B4', 'B3', 'B2']).divide(0.3).clamp(0, 1).multiply(255).toUint8(),
+  'S2_RGB_IKN_2024', 10
+);
 
-// Ekspor komposit S2 2024 (untuk referensi visual)
-Export.image.toDrive({
-  image: composite_2024_s2.select(['B4','B3','B2']).multiply(255).toUint8(),
-  description: 'S2_Composite_RGB_2024',
-  folder: 'PJJ_IKN_LULC',
-  fileNamePrefix: 'S2_Composite_RGB_IKN_2024',
-  region: AOI,
-  scale: 10,
-  maxPixels: 1e13,
-  crs: 'EPSG:4326'
-});
+// ============================================================================
+// BAGIAN 10: PENANDA LOKASI PENTING & LEGENDA PETA
+// ============================================================================
 
-print('=== SEMUA TASK EKSPOR BERHASIL DIDAFTARKAN ===');
-print('Cek tab "Tasks" di GEE untuk memulai ekspor!');
+var landmarks = ee.FeatureCollection([
+  ee.Feature(TITIK_NOL_IKN, {name: 'Titik Nol IKN'}),
+  ee.Feature(BENDUNGAN_SEPAKU_SEMOI, {name: 'Bendungan Sepaku Semoi'}),
+  ee.Feature(MENTAWIR, {name: 'Desa/Sungai Mentawir'})
+]);
+Map.addLayer(landmarks, {color: '00FFFF'}, 'Titik Referensi IKN');
 
-// ============================================================
-// BAGIAN 10: LEGENDA DI PETA
-// ============================================================
-
-// Buat panel legenda
 var legend = ui.Panel({
-  style: {
-    position: 'bottom-left',
-    padding: '8px 15px',
-    backgroundColor: 'white'
-  }
+  style: {position: 'bottom-left', padding: '8px 14px', backgroundColor: 'white'}
 });
-
-var legendTitle = ui.Label({
-  value: 'Legenda LULC',
-  style: {fontWeight: 'bold', fontSize: '14px', margin: '0 0 6px 0'}
-});
-legend.add(legendTitle);
+legend.add(ui.Label({
+  value: 'Legenda LULC IKN (7 Kelas)',
+  style: {fontWeight: 'bold', fontSize: '13px', margin: '0 0 6px 0'}
+}));
 
 CLASS_LABELS.forEach(function(name, i) {
   var row = ui.Panel({layout: ui.Panel.Layout.Flow('horizontal')});
-  var colorBox = ui.Label({
-    style: {
-      backgroundColor: CLASS_PALETTE[i],
-      padding: '8px',
-      margin: '0 6px 4px 0'
-    }
-  });
-  var label = ui.Label({value: name, style: {margin: '0 0 4px 6px'}});
-  row.add(colorBox);
-  row.add(label);
+  row.add(ui.Label({
+    style: {backgroundColor: CLASS_PALETTE[i], padding: '8px', margin: '0 6px 4px 0'}
+  }));
+  row.add(ui.Label({value: i + ' - ' + name, style: {fontSize: '12px', margin: '0 0 4px 2px'}}));
   legend.add(row);
 });
-
 Map.add(legend);
-
-// ============================================================
-// RINGKASAN SCRIPT
-// ============================================================
-print('\n========================================');
-print('SCRIPT LULC IKN - RINGKASAN');
-print('========================================');
-print('AOI: IKN & Kab. Penajam Paser Utara');
-print('Periode: 2019 | 2021 | 2024');
-print('Sensor: Sentinel-2 L2A + Landsat 8/9');
-print('Metode 1: Dynamic World V1 (Deep Learning)');
-print('Metode 2: Random Forest (150 pohon)');
-print('Indeks: NDVI, NDWI, NDBI, NBR, SAVI');
-print('Jumlah kelas: 7 kelas LULC');
-print('Output: Peta LULC + Change Detection');
-print('Referensi: Brown et al. (2022) - Nature Sci Data');
-print('DOI: 10.1038/s41597-022-01307-4');
-print('========================================');
